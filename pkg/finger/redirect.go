@@ -108,9 +108,7 @@ func ClientRedirect(page *url.URL, header http.Header, body []byte) (*url.URL, s
 				}
 			}
 		case metadataEqualFold(tok.name, "script"):
-			// 外链脚本与非脚本类型（模板、JSON）不参与识别。
-			kind := strings.ToLower(strings.TrimSpace(metadataAttribute(tok.attrs, "type")))
-			inScript = metadataAttribute(tok.attrs, "src") == "" && (kind == "" || kind == "module" || strings.Contains(kind, "javascript") || strings.Contains(kind, "ecmascript"))
+			inScript = inlineScript(tok.attrs)
 		case metadataEqualFold(tok.name, "body"):
 			if onload := metadataAttribute(tok.attrs, "onload"); onload != "" && shell {
 				scripts = append(scripts, onload)
@@ -150,6 +148,12 @@ func ClientRedirect(page *url.URL, header http.Header, body []byte) (*url.URL, s
 	return found, RedirectJavaScript
 }
 
+// inlineScript 按 <script> 的属性判断内容是否为页面自带的脚本；外链脚本与非脚本类型（模板、JSON）不是。
+func inlineScript(attrs []byte) bool {
+	kind := strings.ToLower(strings.TrimSpace(metadataAttribute(attrs, "type")))
+	return metadataAttribute(attrs, "src") == "" && (kind == "" || kind == "module" || strings.Contains(kind, "javascript") || strings.Contains(kind, "ecmascript"))
+}
+
 func nest(depth int, end bool) int {
 	if !end {
 		return depth + 1
@@ -160,9 +164,14 @@ func nest(depth int, end bool) int {
 // containsFold 报告正文是否包含 lower，不区分大小写。lower 为小写且至少含一个非字母字节：以它定位，
 // 没有大小写之分，正文只扫描一遍，不随候选数量重复扫描。
 func containsFold(body []byte, lower string) bool {
+	return containsFoldBy(body, lower, bytes.IndexByte)
+}
+
+// containsFoldBy 是 containsFold 的实现；index 查找一个字节，测试据此统计读过的正文长度。
+func containsFoldBy(body []byte, lower string, index func([]byte, byte) int) bool {
 	anchor := strings.IndexFunc(lower, func(r rune) bool { return r < 'a' || r > 'z' })
 	for at := anchor; at < len(body); at++ {
-		i := bytes.IndexByte(body[at:], lower[anchor])
+		i := index(body[at:], lower[anchor])
 		if i < 0 {
 			return false
 		}
@@ -321,10 +330,10 @@ func scriptRedirects(source string) []string {
 	}
 }
 
-// redirectContext 跟踪跳转语句所在的控制流，判断它是否有条件：位于 if、else、switch、
+// redirectContext 跟踪跳转语句与标题赋值所在的控制流，判断它是否有条件：位于 if、else、switch、
 // 循环或 catch 的分支中（含不带花括号的分支语句），或与 &&、||、? 处于同一条语句。
 // 函数体（onload、setTimeout 的回调）不算条件分支。语句以分号、花括号或换行（自动
-// 插入分号）结束；只用于识别跳转，不追求完整的语法分析，拿不准时按有条件处理。
+// 插入分号）结束；只用于识别这两种语句，不追求完整的语法分析，拿不准时按有条件处理。
 type redirectContext struct {
 	frames      []bool // 每层花括号是否位于条件分支中
 	awaitHeader bool   // 刚读到 if、while 等关键字，下一个记号应是条件的左括号
@@ -460,7 +469,7 @@ type scriptToken struct {
 	newline bool // 记号前有换行（用于判断自动插入分号的语句边界）
 }
 
-// scriptScanner 是只为识别跳转语句服务的最小 JavaScript 词法扫描器：
+// scriptScanner 是只为识别跳转语句与标题赋值服务的最小 JavaScript 词法扫描器：
 // 区分标识符、字符串、注释、正则字面量与标点，使字符串和注释里的"代码"不会被误认。
 type scriptScanner struct {
 	src     string
